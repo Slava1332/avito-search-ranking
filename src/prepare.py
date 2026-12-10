@@ -1,38 +1,33 @@
 """Build local ranking features from train.csv.gz and test.csv.gz."""
 
-
 import argparse
 import gzip
 import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
 import numpy as np
-from encode_e5 import E5_MODEL, encode
-from ranking_attributes import make_cache as prepare_attributes
-from ranking_features import prepare as prepare_candidates
-from ranking_joint_bge import MODEL as BGE_MODEL, MODEL_MAX_LENGTH, REVISION as BGE_REVISION, save_features
-from ranking_joint_lexical import prepare as prepare_lexical
-from ranking_semantic import TEXT_DIR, build_semantic_features, export_texts
-from ranking_shortlist import UniquePairs, checked_batches, read_layout
-from score_cross_encoder import MODEL_FILES, fingerprint, score
+
+from data import read_layout
+from features import prepare_attributes, prepare_candidates
+from text_features import (
+    TEXT_DIR, UniquePairs, build_semantic_features, checked_batches, export_texts,
+    prepare_lexical, save_bge_features,
+)
+from text_models import (
+    BGE_MAX_LENGTH, BGE_MODEL, BGE_REVISION, E5_MODEL, MODEL_FILES,
+    encode_embeddings, fingerprint, score_pairs,
+)
 
 
 PARTS = ("train", "test")
-
-
 E5_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
-
-
 E5_MAX_LENGTH = 48
-
-
 CACHE_VERSION = 1
-
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
-
 
 def write_json(path, values):
     with TemporaryDirectory(dir=path.parent) as stage:
@@ -40,14 +35,12 @@ def write_json(path, values):
         temporary.write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
         temporary.replace(path)
 
-
 def source_hashes(data):
     hashes = {}
     for part in PARTS:
         with (data / f"{part}.csv.gz").open("rb") as source:
             hashes[part] = hashlib.file_digest(source, "sha256").hexdigest()
     return hashes
-
 
 def checkpoint(work, name, settings, action):
     marker = work / f"prepare_{name}.json"
@@ -64,7 +57,6 @@ def checkpoint(work, name, settings, action):
     files = {path.relative_to(work).as_posix(): path.stat().st_size for path in paths}
     write_json(marker, {"settings": settings, "files": files})
 
-
 def build_base(data, base, joint):
     with TemporaryDirectory(dir=base.parent) as stage:
         temporary = Path(stage)
@@ -78,7 +70,6 @@ def build_base(data, base, joint):
             directory = joint if artifact.name.startswith("joint_lexical_") else base
             paths.append(artifact.replace(directory / artifact.name))
     return paths
-
 
 def map_bge_part(source, base, part, pairs, output):
     sizes, days, targets = read_layout(base, part, ("sizes", "day", "y"))
@@ -113,7 +104,6 @@ def map_bge_part(source, base, part, pairs, output):
     np.savez(output, row_ids=row_ids, sizes=sizes, day=days)
     print(f"{part}: mapped {(row_ids >= 0).sum():,}/{len(row_ids):,} BGE rows", flush=True)
 
-
 def export_bge_pairs(data, base, output):
     with TemporaryDirectory(dir=output) as stage:
         temporary = Path(stage)
@@ -127,7 +117,6 @@ def export_bge_pairs(data, base, output):
         write_json(temporary / "pairs.json", {"count": count, "sha256": digest})
         return [path.replace(output / path.name) for path in sorted(temporary.iterdir())]
 
-
 def score_bge(output, batch_size, require_gpu):
     import torch
 
@@ -136,7 +125,7 @@ def score_bge(output, batch_size, require_gpu):
     manifest_path = output / "cross_manifest.json"
     if pairs["count"]:
         batch_size = batch_size or (128 if torch.cuda.device_count() else 16)
-        score(output / "pairs.jsonl.gz", output, BGE_MODEL, batch_size, MODEL_MAX_LENGTH, require_gpu,
+        score_pairs(output / "pairs.jsonl.gz", output, BGE_MODEL, batch_size, BGE_MAX_LENGTH, require_gpu,
               revision=BGE_REVISION)
         manifest = read_json(manifest_path)
         if (manifest["pairs"], manifest["pair_sha256"], manifest["revision"]) != (
@@ -146,7 +135,6 @@ def score_bge(output, batch_size, require_gpu):
         np.save(destination, np.empty(0, dtype=np.float32), allow_pickle=False)
         write_json(manifest_path, {"pairs": 0, "pair_sha256": pairs["sha256"], "revision": BGE_REVISION})
     return [destination, manifest_path]
-
 
 def build_bge_features(cache, joint):
     pairs = read_json(cache / "pairs.json")
@@ -163,17 +151,15 @@ def build_bge_features(cache, joint):
             raw = np.full(ids.size, np.nan, dtype=np.float32)
             known = ids >= 0
             raw[known] = logits[ids[known]]
-            save_features(temporary, part, raw, sizes, days)
+            save_bge_features(temporary, part, raw, sizes, days)
         return [path.replace(joint / path.name) for path in sorted(temporary.iterdir())]
-
 
 def encode_e5(cache, output, batch_size, require_gpu):
     from huggingface_hub import snapshot_download
 
     model = snapshot_download(E5_MODEL, revision=E5_REVISION, allow_patterns=MODEL_FILES)
-    encode(cache / TEXT_DIR, output, model, batch_size, E5_MAX_LENGTH, require_gpu)
+    encode_embeddings(cache / TEXT_DIR, output, model, batch_size, E5_MAX_LENGTH, require_gpu)
     return [output / name for name in ("query_embeddings.npy", "title_embeddings.npy", "e5_manifest.json")]
-
 
 def prepare(args):
     args.work.mkdir(parents=True, exist_ok=True)
@@ -206,12 +192,11 @@ def prepare(args):
 
     if args.phase in ("all", "bge"):
         cross.mkdir(exist_ok=True)
-        bge = {**source, "revision": BGE_REVISION, "length": MODEL_MAX_LENGTH, "batch_size": args.bge_batch_size,
+        bge = {**source, "revision": BGE_REVISION, "length": BGE_MAX_LENGTH, "batch_size": args.bge_batch_size,
                "require_gpu": args.require_gpu}
         checkpoint(args.work, "bge_pairs", source, lambda: export_bge_pairs(args.data, base, cross))
         checkpoint(args.work, "bge_scores", bge, lambda: score_bge(cross, args.bge_batch_size, args.require_gpu))
         checkpoint(args.work, "bge_features", bge, lambda: build_bge_features(cross, joint))
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -225,7 +210,6 @@ def main():
     if any(value is not None and value < 1 for value in (args.e5_batch_size, args.bge_batch_size)):
         parser.error("batch sizes must be positive")
     prepare(args)
-
 
 if __name__ == "__main__":
     main()

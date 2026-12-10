@@ -1,5 +1,4 @@
-"""Official linear-gain NDCG@10 for repeatedly scoring a validation split."""
-
+"""Compute the competition metric and count contact hits."""
 
 import numpy as np
 
@@ -76,7 +75,36 @@ class NDCGAt10:
         top_targets = self._targets[rank_order[self._top_positions]]
         return float(np.sum(top_targets * self._weights) / self.search_count)
 
-
 def evaluator(split):
     row_groups = np.repeat(np.arange(len(split.sizes)), split.sizes)
     return NDCGAt10(row_groups, np.arange(len(row_groups)), split.y, presorted=True)
+
+
+def contact_evaluator(split):
+    starts = np.cumsum(split.sizes, dtype=np.int64) - split.sizes
+    contains_contact = np.maximum.reduceat(split.y, starts) == 3
+    row_mask = np.repeat(contains_contact, split.sizes)
+    contact = split.subset(contains_contact)
+    if not len(contact.sizes):
+        return 0, lambda _: (None, None)
+    metric = evaluator(contact)
+    groups = np.repeat(np.arange(len(contact.sizes)), contact.sizes)
+    starts = np.cumsum(contact.sizes, dtype=np.int64) - contact.sizes
+    top = np.arange(len(contact.y)) - np.repeat(starts, contact.sizes) < 10
+
+    def evaluate(scores):
+        scores = scores[row_mask]
+        # The prepared rows within each search are in lexical item order.
+        ranked = np.lexsort((-scores, groups))
+        hits = np.logical_or.reduceat((contact.y[ranked] == 3) & top, starts)
+        return metric(scores), float(np.mean(hits))
+
+    return len(contact.sizes), evaluate
+
+
+def contacts_in_top10(split, scores):
+    groups = np.repeat(np.arange(len(split.sizes)), split.sizes)
+    starts = np.cumsum(split.sizes, dtype=np.int64) - split.sizes
+    ranks = np.arange(len(scores)) - starts[groups]
+    order = np.lexsort((-scores, groups))
+    return int(np.count_nonzero((split.y[order] == 3) & (ranks < 10)))

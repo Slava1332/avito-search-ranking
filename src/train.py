@@ -1,66 +1,39 @@
-"""Fit the submitted ranking ensemble from prepared feature caches."""
-
+"""Train and evaluate the ranking ensemble, then write the submission."""
 
 import argparse
 import json
 from pathlib import Path
+
 import numpy as np
 import torch
-from ranking_catboost import predict_catboost, train_catboost
-from ranking_context import predict_context, train_context
-from ranking_deep_slate import fit_deep_slate
-from ranking_lexical_idf import CORRECTION_WEIGHT
-from ranking_shortlist import top_rows
-from data_cache import Split, adjust_test_recency, scale_scores
-from ranking_metric import evaluator
-from joint_features import candidate_scores, read_joint
-from ranking_inputs import contact_evaluator
-from shortlist_bonus import cross_residual
-from ranking_contact import BOOSTS, fit as fit_contact
-from ranking_output import BGE_WEIGHT, publish
+
+from data import Split, adjust_test_recency, candidate_scores, read_joint, scale_scores
+from metrics import contact_evaluator, contacts_in_top10, evaluator
+from models import (
+    CONTACT_BOOSTS, fit_contact, fit_deep_slate, predict_catboost, predict_context,
+    train_catboost, train_context,
+)
+from submission import publish
+from text_features import BGE_WEIGHT, CORRECTION_WEIGHT, cross_residual, top_rows
 
 
 DAYS = (3, 4)
-
-
 BASE_CAT_TREES = 149
-
-
 BASE_CONTEXT_EPOCHS = 4
-
-
 JOINT_CAT_TREES = 157
-
-
 DEEP_EPOCHS = 6
-
-
 DEEP_VALIDATION_HORIZON = 10
-
-
 JOINT_SHARE = 0.40
-
-
 NEURAL_SHARE = 0.35
-
-
 SEED_SHARE = 0.30
-
-
 CONTACT_SHARE = 0.15
-
-
 BGE_LOGIT = "joint_bge_logit"
-
-
 LEXICAL_RESIDUAL = "joint_lex_supported_residual"
-
 
 def base_features(split):
     """View the prepared columns that precede the joint BGE and lexical blocks."""
     start = split.names.index(BGE_LOGIT)
     return Split(split.x[:, :start], split.y, split.sizes, split.day, split.names[:start])
-
 
 def add_lexical_and_bge(base, split):
     """Rebuild the narrow shortlist correction from the BGE logits in the joint cache."""
@@ -72,10 +45,8 @@ def add_lexical_and_bge(base, split):
     lexical = split.x[:, split.names.index(LEXICAL_RESIDUAL)].astype(np.float64)
     return base + BGE_WEIGHT * bge + CORRECTION_WEIGHT * lexical
 
-
 def unit_scores(raw, sizes):
     return scale_scores(np.asarray(raw, dtype=np.float64), sizes)
-
 
 def tree_and_context_scores(train, candidates, threads, *, validate=False):
     base_train = base_features(train)
@@ -102,7 +73,6 @@ def tree_and_context_scores(train, candidates, threads, *, validate=False):
     print(f"Fitted lengths: base CatBoost {trees}, Context {epochs}, joint CatBoost {joint_trees}", flush=True)
     return scores
 
-
 def neural_scores(train, candidates, joint, threads, *, validate=False):
     print("Fitting DeepSlate seed 87", flush=True)
     model, _ = fit_deep_slate(train, candidates if validate else None, threads,
@@ -116,20 +86,11 @@ def neural_scores(train, candidates, joint, threads, *, validate=False):
     incumbent = (1 - SEED_SHARE) * deep + SEED_SHARE * seed
 
     print("Fitting contact-weighted DeepSlate", flush=True)
-    model = fit_contact(train, threads, BOOSTS["contact300"])
+    model = fit_contact(train, threads, CONTACT_BOOSTS["contact300"])
     contact = candidate_scores(joint, unit_scores(predict_context(model, candidates, threads), candidates.sizes),
                                candidates.sizes, NEURAL_SHARE)
     final = (1 - CONTACT_SHARE) * incumbent + CONTACT_SHARE * contact
     return incumbent, final
-
-
-def contacts_in_top10(split, scores):
-    groups = np.repeat(np.arange(len(split.sizes)), split.sizes)
-    starts = np.cumsum(split.sizes, dtype=np.int64) - split.sizes
-    ranks = np.arange(len(scores)) - starts[groups]
-    order = np.lexsort((-scores, groups))
-    return int(np.count_nonzero((split.y[order] == 3) & (ranks < 10)))
-
 
 def evaluate(args, train):
     results = {}
@@ -154,7 +115,6 @@ def evaluate(args, train):
         print(json.dumps({"day": day, **metrics}), flush=True)
     return results
 
-
 def run(args):
     train = read_joint(args, "train")
     if args.validate:
@@ -168,7 +128,6 @@ def run(args):
     joint = tree_and_context_scores(train, test, args.threads)
     _, final = neural_scores(train, test, joint, args.threads)
     publish(args, test, final)
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -187,7 +146,6 @@ def main():
     args.joint = args.joint_cache if args.joint_cache is not None else args.work / "joint"
     torch.set_num_interop_threads(1)
     run(args)
-
 
 if __name__ == "__main__":
     main()

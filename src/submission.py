@@ -1,35 +1,29 @@
-"""Write model scores in template order and verify the official packed answer."""
-
+"""Write the sample-aligned CSV and verify the official packed answer."""
 
 import base64
 import hashlib
+import json
 import subprocess
 import sys
 import tempfile
 import zlib
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import numpy as np
 import pandas as pd
 
+from features import KEYS
+
 
 KEY_COLUMNS = ["search_id", "item_id"]
-
-
 SUBMISSION_COLUMNS = [*KEY_COLUMNS, "score"]
-
-
 KEY_DTYPES = dict.fromkeys(KEY_COLUMNS, "string")
-
-
 PACKED_HEADER = "BOOTCAMP-TOP10-1"
-
-
 CUTOFF = 10
-
 
 def _read_keys(path):
     return pd.read_csv(path, usecols=KEY_COLUMNS, dtype=KEY_DTYPES, keep_default_na=False)
-
 
 def _check_keys(frame):
     if frame.empty:
@@ -43,7 +37,6 @@ def _check_keys(frame):
     if frame.duplicated(KEY_COLUMNS).any():
         raise ValueError("Duplicate search_id,item_id pair")
 
-
 def _check_scores(scores, row_count):
     scores = np.asarray(scores)
     if scores.shape != (row_count,) or np.iscomplexobj(scores):
@@ -52,7 +45,6 @@ def _check_scores(scores, row_count):
     if not np.isfinite(numeric).all():
         raise ValueError("Every score must be finite")
     return numeric
-
 
 def _align_predictions(keys, predictions):
     _check_keys(keys)
@@ -63,7 +55,6 @@ def _align_predictions(keys, predictions):
     if aligned["score"].isna().any():
         raise ValueError("Prediction pairs differ from the candidate pairs")
     return aligned
-
 
 def write_submission(test_df, scores, template_path, submission_path):
     """Write one score per template pair from scores in the input test row order."""
@@ -76,7 +67,6 @@ def write_submission(test_df, scores, template_path, submission_path):
         aligned.to_csv(temporary, columns=SUBMISSION_COLUMNS, index=False, lineterminator="\n")
         temporary.replace(path)
     return len(aligned)
-
 
 def verify_packed_submission(submission_path, candidates_path, packed_path):
     """Decode the packed text and check that every choice matches the ranked CSV."""
@@ -125,7 +115,6 @@ def verify_packed_submission(submission_path, candidates_path, packed_path):
         "packed_bytes": packed.stat().st_size,
     }
 
-
 def pack_and_verify(submission_path, candidates_path, output_path, packer_path=None):
     """Run the supplied packer and publish the packed file after verification."""
     candidates = Path(candidates_path)
@@ -144,3 +133,20 @@ def pack_and_verify(submission_path, candidates_path, output_path, packer_path=N
         result = verify_packed_submission(submission_path, candidates, temporary)
         temporary.replace(output)
     return result
+
+
+def publish(args, test, scores):
+    path = args.data / "test.csv.gz"
+    keys = pd.read_csv(path, usecols=KEYS, dtype=KEY_DTYPES, keep_default_na=False)
+    group_sizes = keys.groupby("search_id", sort=False).size().to_numpy()
+    if not np.array_equal(group_sizes, test.sizes) or not pd.MultiIndex.from_frame(keys).is_monotonic_increasing:
+        raise ValueError("Test row order does not agree with the feature cache")
+    args.output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=args.output) as staging:
+        csv_path = Path(staging) / "submission.csv"
+        packed_path = Path(staging) / "submission-top10.txt"
+        write_submission(keys, scores, args.data / "sample_submission.csv", csv_path)
+        result = pack_and_verify(csv_path, path, packed_path)
+        csv_path.replace(args.output / csv_path.name)
+        packed_path.replace(args.output / packed_path.name)
+    print(f"Verified submission: {json.dumps(result)}", flush=True)
