@@ -1,0 +1,8 @@
+numpy>=1.26,<3
+pandas>=2.2,<4
+catboost>=1.2.8,<2
+torch>=2.6,<3
+transformers>=4.54,<6
+huggingface-hub>=0.33,<3
+safetensors>=0.5,<1
+sentencepiece>=0.2,<1

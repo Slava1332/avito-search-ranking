@@ -1,0 +1,13 @@
+/.work/
+/data/
+/output/
+/.venv/
+/.env
+__pycache__/
+*.py[cod]
+*.npy
+*.npz
+*.csv
+*.csv.gz
+*.safetensors
+*.cbm
