@@ -162,6 +162,12 @@ def encode_e5(cache, output, batch_size, require_gpu):
     return [output / name for name in ("query_embeddings.npy", "title_embeddings.npy", "e5_manifest.json")]
 
 def prepare(args):
+    if args.require_gpu and args.phase != "base":
+        import torch
+
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA is unavailable. Install CUDA-enabled PyTorch or omit --require-gpu.")
+
     args.work.mkdir(parents=True, exist_ok=True)
     base, joint, embedding, cross = (args.work / name for name in ("base", "joint", "e5", "bge"))
     source = {"version": CACHE_VERSION, "sources": source_hashes(args.data)}
