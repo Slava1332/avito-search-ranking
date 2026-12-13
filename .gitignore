@@ -7,6 +7,7 @@ __pycache__/
 *.py[cod]
 *.npy
 *.npz
+!/results/upstream.npz
 *.csv
 *.csv.gz
 *.safetensors

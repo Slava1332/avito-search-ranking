@@ -1,2 +1,3 @@
 * text=auto
 results/submission-top10.txt -text -diff
+results/upstream.npz binary
